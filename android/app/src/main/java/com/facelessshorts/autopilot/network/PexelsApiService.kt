@@ -1,9 +1,11 @@
 package com.facelessshorts.autopilot.network
 
-import com.facelessshorts.autopilot.data.models.PexelsSearchResponseJSON
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.File
@@ -47,51 +49,43 @@ class PexelsApiService {
             for (keyword in bRollKeywords) {
                 if (downloadedClips.size >= 3) break
 
-                val encodedQuery = URLEncoder.encode(keyword, "UTF-8")
+                // Fuente: Pixabay (el nombre de la clase se mantiene para no tocar el resto)
+                val encodedQuery = URLEncoder.encode(keyword.take(100), "UTF-8")
                 val searchUrl =
-                    "https://api.pexels.com/videos/search?query=$encodedQuery&orientation=portrait&size=medium&per_page=5"
+                    "https://pixabay.com/api/videos/?key=${pexelsApiKey.trim()}&q=$encodedQuery&per_page=10&safesearch=true"
 
-                val request = Request.Builder()
-                    .url(searchUrl)
-                    .addHeader("Authorization", pexelsApiKey)
-                    .get()
-                    .build()
+                val request = Request.Builder().url(searchUrl).get().build()
 
                 okHttpClient.newCall(request).execute().use { response ->
                     if (!response.isSuccessful) {
-                        throw IOException("Pexels API HTTP ${response.code}: ${response.message}")
+                        throw IOException("Pixabay API HTTP ${response.code}: ${response.message}")
                     }
 
                     val bodyString = response.body?.string()
-                        ?: throw IOException("Empty response body from Pexels API")
+                        ?: throw IOException("Empty response body from Pixabay API")
 
-                    val searchResponse = json.decodeFromString(
-                        PexelsSearchResponseJSON.serializer(),
-                        bodyString
-                    )
+                    val hits = json.parseToJsonElement(bodyString).jsonObject["hits"]?.jsonArray
+                        ?: throw IOException("Unexpected Pixabay response")
 
-                    // Select the best vertical (portrait: height > width) MP4 video file
-                    val bestPortraitMp4Url = searchResponse.videos
-                        .flatMap { video -> video.videoFiles }
-                        .filter { file ->
-                            file.fileType.equals("video/mp4", ignoreCase = true) &&
-                                (file.height ?: 1920) > (file.width ?: 1080)
-                        }
-                        .sortedByDescending { file -> file.height ?: 0 }
-                        .firstOrNull()?.link
-
-                    if (bestPortraitMp4Url != null) {
+                    // Varios clips por palabra clave; FFmpeg los recorta a 9:16
+                    for (hit in hits) {
+                        if (downloadedClips.size >= 3) break
+                        val videos = hit.jsonObject["videos"]?.jsonObject ?: continue
+                        val url = listOf("medium", "small", "large", "tiny")
+                            .mapNotNull { videos[it]?.jsonObject?.get("url")?.jsonPrimitive?.content }
+                            .firstOrNull { it.isNotBlank() } ?: continue
                         val clipNumber = downloadedClips.size + 1
                         val outFile = File(targetDir, "broll_clip_$clipNumber.mp4")
-                        downloadMp4ToFile(bestPortraitMp4Url, outFile)
+                        downloadMp4ToFile(url, outFile)
                         downloadedClips.add(outFile)
+                        break
                     }
                 }
             }
 
             if (downloadedClips.size < 3) {
                 throw IOException(
-                    "Only downloaded ${downloadedClips.size}/3 portrait B-roll clips from Pexels."
+                    "Only downloaded ${downloadedClips.size}/3 B-roll clips from Pixabay."
                 )
             }
 
